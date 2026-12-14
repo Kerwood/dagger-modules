@@ -126,6 +126,8 @@ dagger -m go call mod-tidy --source=. --gh-token=env:TOKEN
 ### Govulncheck
 Installs and runs the official Go vulnerability scanner (`govulncheck ./...`) against source. Errors with the report if vulnerabilities are found in code that is called. Also errors if the scan itself fails, e.g. on a build error or a private module that cannot be fetched.
 
+The result depends on the Go vulnerability database, which changes independently of your code. Results are therefore cached for at most 24 hours: the same source is re-scanned at least once a day (UTC), so newly published vulnerabilities are picked up even when the code has not changed.
+
 | Parameter | Default | Description |
 |---|---|---|
 | `govulncheck-version` | `v1.11.0` | Version of govulncheck to install. Avoid `latest`: Dagger caches the install step, so it would not refresh. |

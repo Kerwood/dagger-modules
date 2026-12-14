@@ -9,10 +9,16 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Govulncheck runs the official Go vulnerability scanner (`govulncheck ./...`)
 // against source. Errors if vulnerabilities are found in code that is called.
+//
+// The result depends on the vulnerability database, which govulncheck fetches at
+// run time and Dagger cannot see. To pick up newly published vulnerabilities, the
+// function result is cached for at most 24h and the scan step is re-run once a day.
+// +cache="24h"
 func (m *Go) Govulncheck(ctx context.Context,
 	// source is the directory containing the Go source code
 	// +required
@@ -49,7 +55,9 @@ func (m *Go) Govulncheck(ctx context.Context,
 
 	ctr = ctr.
 		WithExec([]string{"go", "install", "golang.org/x/vuln/cmd/govulncheck@" + govulncheckVersion}).
-		WithMountedDirectory("/src", source)
+		WithMountedDirectory("/src", source).
+		// Changes daily, so the cached scan step expires and the database is fetched again.
+		WithEnvVariable("GOVULNCHECK_SCAN_DATE", time.Now().UTC().Format(time.DateOnly))
 
 	if len(excludeIds) > 0 {
 		return govulncheckFiltered(ctx, ctr, excludeIds)
