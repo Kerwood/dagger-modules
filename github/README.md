@@ -15,9 +15,19 @@ These functions talk to the GitHub API, so they are never cached by Dagger: ever
 
 ## Configuration
 
-- **`WithToken`** *(required)* - Personal access token or GitHub App token with `contents: write` permission on the target repository.
+- **`WithToken`** *(required)* - Personal access token or GitHub App token for the target repository. `create-release` and `upload-release-assets` need `contents: write`; `release-exists` only reads, so `contents: read` is enough for a guard-only step.
 - **`WithRepo`** *(required)* - Repository name (without owner), e.g. `dagger-modules`.
 - **`WithOwner`** *(optional)* - Repository owner. Defaults to `kerwood`.
+
+The owner can also be set when constructing the module, instead of with `WithOwner`:
+
+```go
+dag.Github(dagger.GithubOpts{GhOwner: "other-org"})
+```
+
+```sh
+dagger -m github call --gh-owner=other-org with-token --secret=env:TOKEN ...
+```
 
 ## Usage
 
@@ -29,12 +39,23 @@ Install and use this module in your application specific Dagger module.
 dagger install github.com/kerwood/dagger-modules/github@v0.1.0
 ```
 
+### CLI usage
+
+The CLI examples below use `-m github`, which works from the root of this repository. To call the module from anywhere else, point `-m` at the published module instead:
+
+```sh
+dagger -m github.com/kerwood/dagger-modules/github@v0.1.0 call \
+  with-token --secret=env:TOKEN \
+  with-repo --s="my-repo" \
+  release-exists --tag="v1.2.0"
+```
+
 ### Release Exists
 Returns an error if a GitHub release for the given tag already exists.
 Use this as a guard before publishing a new release.
 Also returns an error if the repository does not exist or the token cannot access it, so a typo in `WithRepo` does not pass the guard.
 
-All below `With` functions are required.
+The `WithToken` and `WithRepo` calls below are required.
 
 ```go
 func (m *DaggerModule) ReleaseExists(ctx context.Context, ghToken *dagger.Secret, tag string) error {
@@ -62,7 +83,7 @@ Returns the URL of the created release.
 
 If the tag does not exist yet, GitHub creates it from `target`, which defaults to `main`. Pass the commit SHA you built, so the tag cannot land on a newer commit merged to `main` while the pipeline ran. `target` is ignored if the tag already exists.
 
-All below `With` functions are required.
+The `WithToken` and `WithRepo` calls below are required.
 
 ```go
 func (m *DaggerModule) CreateRelease(ctx context.Context, ghToken *dagger.Secret, tag, commitSha string) (string, error) {
@@ -90,7 +111,7 @@ Each asset is uploaded under its base name; subdirectories are skipped.
 An existing asset with the same name is deleted and uploaded again, so a failed or partial upload can simply be retried.
 The target release must already exist — pair this with `CreateRelease`.
 
-All below `With` functions are required.
+The `WithToken` and `WithRepo` calls below are required.
 
 ```go
 func (m *DaggerModule) UploadReleaseAssets(ctx context.Context, ghToken *dagger.Secret, tag string, assets *dagger.Directory) error {
