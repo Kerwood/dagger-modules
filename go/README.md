@@ -15,10 +15,12 @@ Each function is stateless and takes the source directory directly.
 
 ## Common Parameters
 
-- **`source`** *(required)* - Directory containing the Go source code.
-- **`go-version`** *(optional)* - Go toolchain version (`golang` image tag). Defaults to `1` (latest Go 1.x).
-- **`gh-token`** *(optional)* - GitHub token with read access to private modules imported by the source. Omit for repos with only public deps. When set, the container configures `GOPRIVATE` and rewrites `https://github.com/` to authenticate via the token.
-- **`go-private`** *(optional)* - Value of the `GOPRIVATE` env var. Only applied when `gh-token` is set. Defaults to `github.com/kerwood/*`.
+- **`source`** *(required, all functions)* - Directory containing the Go source code.
+- **`go-version`** *(optional, all except `lint`)* - Go toolchain version (`golang` image tag). Defaults to `1` (latest Go 1.x).
+- **`gh-token`** *(optional, all except `fmt`)* - GitHub token with read access to private modules imported by the source. Omit for repos with only public deps. When set, the container configures `GOPRIVATE` and rewrites `https://github.com/` to authenticate via the token.
+- **`go-private`** *(optional, all except `fmt`)* - Value of the `GOPRIVATE` env var. Only applied when `gh-token` is set. Defaults to `github.com/kerwood/*`.
+
+Function-specific parameters are listed under each function below.
 
 ## Usage
 
@@ -30,24 +32,49 @@ Install and use this module in your application specific Dagger module.
 dagger install github.com/kerwood/dagger-modules/go@v0.1.0
 ```
 
+### CLI usage
+
+The CLI examples below use `-m go`, which works from the root of this repository. To call the module from anywhere else, point `-m` at the published module instead:
+
+```sh
+dagger -m github.com/kerwood/dagger-modules/go@v0.1.0 call fmt --source=.
+```
+
 ### Build Binary
 Cross-compiles the Go package at the root of source into a static binary (CGO disabled, `netgo,osusergo` tags, `-trimpath`) and returns the resulting `*dagger.File`.
 
+| Parameter | Default | Description |
+|---|---|---|
+| `goos` | `linux` | Target operating system (`GOOS`). |
+| `goarch` | `amd64` | Target architecture (`GOARCH`). |
+| `ldflags` | *(empty)* | Passed to `go build -ldflags`, e.g. `-s -w` to strip debug info. |
+| `bin-name` | `main` | File name of the built binary. |
+
 ```go
-func (m *DaggerModule) BuildBinary(source *dagger.Directory) *dagger.File {
-	return dag.Go().BuildBinary(source)
+func (m *DaggerModule) BuildBinary(source *dagger.Directory, ghToken *dagger.Secret) *dagger.File {
+	return dag.Go().BuildBinary(source, dagger.GoBuildBinaryOpts{
+		GhToken: ghToken,
+		Goarch:  "arm64",
+		Ldflags: "-s -w",
+	})
 }
 ```
 
 #### CLI Example
-The below `dagger` command invokes the `go` module directly, builds the source, and exports the resulting binary to `./bin/main`.
+The below `dagger` command invokes the `go` module directly, builds the source, and exports the resulting binary to `./bin/main`. Pass `--gh-token` only when the source imports private modules.
 
 ```sh
-dagger -m go call build-binary --source=. export --path=./bin/main
+export TOKEN=$(gh auth token)
+dagger -m go call build-binary --source=. --gh-token=env:TOKEN export --path=./bin/main
 ```
 
 ### Test
 Runs `go test` against source with the race detector enabled by default. Errors if any test fails or the toolchain exits non-zero.
+
+| Parameter | Default | Description |
+|---|---|---|
+| `pkg` | `./...` | Package pattern to test. |
+| `race` | `true` | Enable the race detector. Disable with `--race=false` on the CLI; from Go code the race detector cannot be turned off, since an unset `Race: false` is treated as the default. |
 
 ```go
 func (m *DaggerModule) Test(ctx context.Context, source *dagger.Directory, ghToken *dagger.Secret) error {
@@ -97,11 +124,27 @@ dagger -m go call mod-tidy --source=. --gh-token=env:TOKEN
 ```
 
 ### Govulncheck
-Installs and runs the official Go vulnerability scanner (`govulncheck ./...`) against source. Errors with the report if vulnerabilities are found in code that is called.
+Installs and runs the official Go vulnerability scanner (`govulncheck ./...`) against source. Errors with the report if vulnerabilities are found in code that is called. Also errors if the scan itself fails, e.g. on a build error or a private module that cannot be fetched.
+
+| Parameter | Default | Description |
+|---|---|---|
+| `govulncheck-version` | `v1.11.0` | Version of govulncheck to install. Avoid `latest`: Dagger caches the install step, so it would not refresh. |
+| `exclude-ids` | *(empty)* | OSV IDs (e.g. `GO-2026-5377`) to ignore. Only use for confirmed false positives, and document the reason for each ID in the calling repo. |
 
 ```go
 func (m *DaggerModule) Govulncheck(ctx context.Context, source *dagger.Directory, ghToken *dagger.Secret) error {
 	return dag.Go().Govulncheck(ctx, source, dagger.GoGovulncheckOpts{GhToken: ghToken})
+}
+```
+
+To ignore confirmed false positives:
+
+```go
+func (m *DaggerModule) Govulncheck(ctx context.Context, source *dagger.Directory) error {
+	return dag.Go().Govulncheck(ctx, source, dagger.GoGovulncheckOpts{
+		// GO-2026-5377: vulnerable function is only reachable from test helpers
+		ExcludeIds: []string{"GO-2026-5377"},
+	})
 }
 ```
 
@@ -113,8 +156,18 @@ export TOKEN=$(gh auth token)
 dagger -m go call govulncheck --source=. --gh-token=env:TOKEN
 ```
 
+Excluding IDs from the CLI:
+
+```sh
+dagger -m go call govulncheck --source=. --exclude-ids=GO-2026-5377,GO-2026-5401
+```
+
 ### Lint
-Runs `golangci-lint run ./...` against source using the official `golangci/golangci-lint` image. A `.golangci.yml`/`.yaml`/`.toml` at the source root is picked up automatically. Errors with the lint output if any findings are reported.
+Runs `golangci-lint run ./...` against source using the official `golangci/golangci-lint` image. A `.golangci.yml`/`.yaml`/`.toml` at the source root is picked up automatically. Errors with the lint output (stdout and stderr) if any findings are reported or golangci-lint fails to run.
+
+| Parameter | Default | Description |
+|---|---|---|
+| `golangci-version` | `latest` | Tag of the `golangci/golangci-lint` image, e.g. `v2.1.6`. Lint uses the Go toolchain bundled in that image, so `go-version` does not apply. |
 
 ```go
 func (m *DaggerModule) Lint(ctx context.Context, source *dagger.Directory, ghToken *dagger.Secret) error {
